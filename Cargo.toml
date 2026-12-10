@@ -1,0 +1,30 @@
+[package]
+name = "bltp-palmguard"
+version = "0.1.0"
+edition = "2024"
+description = "Hybrid Precision Touchpad OEM tuner + Raw-HID palm rejection engine for BetterLife BLTP7853 (and generic Windows PTP touchpads)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

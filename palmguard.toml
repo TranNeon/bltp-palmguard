@@ -1,0 +1,49 @@
+# BLTP-PalmGuard configuration (BetterLife BLTP7853 / Windows Precision Touchpad)
+# Edit and save this file — PalmGuard reloads changes automatically.
+# All zone dimensions are in millimeters (BLTP7853 physical size: 124.0 x 84.3 mm).
+
+preset = "gaming"
+enabled = true
+device_filter = ""
+fallback_width_mm = 124.0
+fallback_height_mm = 84.30000305175781
+
+[zones]
+left_mm = 20.0
+right_mm = 20.0
+top_mm = 8.0
+bottom_mm = 4.0
+corner_extra_mm = 5.0
+typing_extra_mm = 6.0
+escape_to_center_mm = 16.0
+
+[typing]
+enabled = false
+manage_windows_aap = true
+edge_cooldown_ms = 320
+center_cooldown_ms = 80
+click_cooldown_ms = 120
+ignore_modifiers = true
+ignore_navigation_keys = true
+ignore_held_repeats = true
+
+[heuristics]
+latch_firmware_confidence = true
+cluster_radius_mm = 34.0
+tap_suppression_window_ms = 240
+block_phantom_scroll = true
+block_palm_clicks = true
+external_mouse_grace_ms = 220
+edge_teleport_mm = 26.0
+
+[oem_ptp]
+super_curtain_left_mm = 16.0
+super_curtain_right_mm = 16.0
+super_curtain_top_mm = 8.0
+super_curtain_bottom_mm = 4.0
+curtain_left_mm = 24.0
+curtain_right_mm = 24.0
+curtain_top_mm = 14.0
+space_bar_offset_mm = 10.0
+horizontal_offset_mm = 0.0
+aap_threshold = 0
