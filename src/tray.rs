@@ -93,87 +93,90 @@ impl TrayIcon {
     pub fn current_status(&self) -> TrayStatus {
         self.current_status
     }
+}
 
-    pub fn show_context_menu(
-        &self,
-        enabled: bool,
-        typing_enabled: bool,
-        preset: Preset,
-        blocked_total: u64,
-    ) {
-        unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return;
-            }
-
-            append_item(menu, CMD_SHOW_VISUALIZER, "Open Live Touchpad Visualizer...", false);
-            append_item(
-                menu,
-                CMD_TOGGLE_ENABLED,
-                if enabled {
-                    "Palm Rejection Enabled  (Ctrl+Alt+Shift+P)"
-                } else {
-                    "Palm Rejection Paused  (Ctrl+Alt+Shift+P)"
-                },
-                enabled,
-            );
-            append_item(
-                menu,
-                CMD_TOGGLE_TYPING,
-                if typing_enabled {
-                    "Typing Lockout: Enabled"
-                } else {
-                    "Typing Lockout: Disabled (Edge Palm Zones Only)"
-                },
-                typing_enabled,
-            );
-            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-            append_item(
-                menu,
-                CMD_PRESET_BALANCED,
-                "Preset: Balanced (22mm sides, 650/260ms typing)",
-                preset == Preset::Balanced,
-            );
-            append_item(
-                menu,
-                CMD_PRESET_STRICT,
-                "Preset: Strict (26mm sides, 900/420ms typing)",
-                preset == Preset::Strict,
-            );
-            append_item(
-                menu,
-                CMD_PRESET_GAMING,
-                "Preset: Gaming (20mm sides, fast recovery)",
-                preset == Preset::Gaming,
-            );
-            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-            append_item(menu, CMD_OPEN_CONFIG, "Edit palmguard.toml...", false);
-            append_item(
-                menu,
-                CMD_APPLY_OEM_TUNING,
-                "Apply Windows PTP OEM Curtain Tuning (Admin)...",
-                false,
-            );
-            let stats_label = format!("Reset Blocked Counter ({blocked_total} blocked)");
-            append_item(menu, CMD_RESET_STATS, &stats_label, false);
-            AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-            append_item(menu, CMD_EXIT, "Exit BLTP-PalmGuard", false);
-
-            let mut pt = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut pt);
-            SetForegroundWindow(self.hwnd);
-            TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN,
-                pt.x,
-                pt.y,
-                0,
-                self.hwnd,
-                ptr::null(),
-            );
-            DestroyMenu(menu);
+/// Shows the tray right-click context menu.
+/// Free function taking only `HWND` so callers never hold a `RefCell` borrow across
+/// `TrackPopupMenu`'s modal message loop.
+pub fn show_context_menu(
+    hwnd: HWND,
+    enabled: bool,
+    typing_enabled: bool,
+    preset: Preset,
+    blocked_total: u64,
+) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
         }
+
+        append_item(menu, CMD_SHOW_VISUALIZER, "Open Live Touchpad Visualizer...", false);
+        append_item(
+            menu,
+            CMD_TOGGLE_ENABLED,
+            if enabled {
+                "Palm Rejection Enabled  (Ctrl+Alt+Shift+P)"
+            } else {
+                "Palm Rejection Paused  (Ctrl+Alt+Shift+P)"
+            },
+            enabled,
+        );
+        append_item(
+            menu,
+            CMD_TOGGLE_TYPING,
+            if typing_enabled {
+                "Typing Lockout: Enabled"
+            } else {
+                "Typing Lockout: Disabled (Edge Palm Zones Only)"
+            },
+            typing_enabled,
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        append_item(
+            menu,
+            CMD_PRESET_BALANCED,
+            "Preset: Balanced (22mm sides, 650/260ms typing)",
+            preset == Preset::Balanced,
+        );
+        append_item(
+            menu,
+            CMD_PRESET_STRICT,
+            "Preset: Strict (26mm sides, 900/420ms typing)",
+            preset == Preset::Strict,
+        );
+        append_item(
+            menu,
+            CMD_PRESET_GAMING,
+            "Preset: Gaming (20mm sides, fast recovery)",
+            preset == Preset::Gaming,
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        append_item(menu, CMD_OPEN_CONFIG, "Edit palmguard.toml...", false);
+        append_item(
+            menu,
+            CMD_APPLY_OEM_TUNING,
+            "Apply Windows PTP OEM Curtain Tuning (Admin)...",
+            false,
+        );
+        let stats_label = format!("Reset Blocked Counter ({blocked_total} blocked)");
+        append_item(menu, CMD_RESET_STATS, &stats_label, false);
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        append_item(menu, CMD_EXIT, "Exit BLTP-PalmGuard", false);
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            ptr::null(),
+        );
+        DestroyMenu(menu);
     }
 }
 

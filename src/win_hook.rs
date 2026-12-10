@@ -379,21 +379,29 @@ unsafe extern "system" fn main_wnd_proc(
         WM_TRAYICON => {
             let ev = (l_param & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP {
-                STATE.with(|cell| {
-                    if let Some(st) = cell.borrow().as_ref() {
-                        if let Some(tray) = st.tray.as_ref() {
-                            let total = st.engine.blocked_moves
-                                + st.engine.blocked_clicks
-                                + st.engine.blocked_scrolls;
-                            tray.show_context_menu(
-                                st.engine.config.enabled,
-                                st.engine.config.typing.enabled,
-                                st.engine.config.preset,
-                                total,
-                            );
+                // Extract menu snapshot and DROP the RefCell borrow BEFORE TrackPopupMenu,
+                // because TrackPopupMenu runs a nested modal Win32 message loop!
+                let menu_info = STATE.with(|cell| {
+                    cell.try_borrow().ok().and_then(|g| {
+                        let st = g.as_ref()?;
+                        if st.tray.is_none() {
+                            return None;
                         }
-                    }
+                        let total = st.engine.blocked_moves
+                            + st.engine.blocked_clicks
+                            + st.engine.blocked_scrolls;
+                        Some((
+                            st.main_hwnd,
+                            st.engine.config.enabled,
+                            st.engine.config.typing.enabled,
+                            st.engine.config.preset,
+                            total,
+                        ))
+                    })
                 });
+                if let Some((h, enabled, typing_enabled, preset, total)) = menu_info {
+                    crate::tray::show_context_menu(h, enabled, typing_enabled, preset, total);
+                }
             } else if ev == WM_LBUTTONDBLCLK {
                 set_visualizer_visible(true);
             }
@@ -408,15 +416,21 @@ unsafe extern "system" fn main_wnd_proc(
             match w_param {
                 TIMER_CONFIG_POLL => poll_config_hot_reload(),
                 TIMER_VISUALIZER_REDRAW => {
-                    STATE.with(|cell| {
-                        if let Some(st) = cell.borrow().as_ref() {
+                    let viz = STATE.with(|cell| {
+                        cell.try_borrow().ok().and_then(|g| {
+                            let st = g.as_ref()?;
                             if st.viz_visible && !st.viz_hwnd.is_null() {
-                                unsafe {
-                                    InvalidateRect(st.viz_hwnd, ptr::null(), 0);
-                                }
+                                Some(st.viz_hwnd)
+                            } else {
+                                None
                             }
-                        }
+                        })
                     });
+                    if let Some(viz_hwnd) = viz {
+                        unsafe {
+                            InvalidateRect(viz_hwnd, ptr::null(), 0);
+                        }
+                    }
                 }
                 TIMER_TRAY_FLASH_RESET => {
                     unsafe {
@@ -447,12 +461,15 @@ unsafe extern "system" fn viz_wnd_proc(
     match msg {
         WM_PAINT => {
             let t = now_ms();
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow().as_ref() {
-                    let snap = st.engine.snapshot(t);
-                    paint_visualizer(hwnd, &snap, &st.engine.config);
-                }
+            let paint_data = STATE.with(|cell| {
+                cell.try_borrow().ok().and_then(|g| {
+                    let st = g.as_ref()?;
+                    Some((st.engine.snapshot(t), st.engine.config.clone()))
+                })
             });
+            if let Some((snap, cfg)) = paint_data {
+                paint_visualizer(hwnd, &snap, &cfg);
+            }
             0
         }
         WM_KEYDOWN => {
@@ -465,9 +482,9 @@ unsafe extern "system" fn viz_wnd_proc(
         WM_CLOSE => {
             // If running with tray, closing visualizer hides it; without tray, exits app.
             let has_tray = STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|s| s.tray.is_some())
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.tray.is_some()))
                     .unwrap_or(false)
             });
             if has_tray {
@@ -602,23 +619,27 @@ fn handle_command(cmd: usize) {
         CMD_PRESET_STRICT => set_preset(Preset::Strict),
         CMD_PRESET_GAMING => set_preset(Preset::Gaming),
         CMD_OPEN_CONFIG => {
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow().as_ref() {
+            let path_opt = STATE.with(|cell| {
+                cell.try_borrow().ok().and_then(|g| {
+                    let st = g.as_ref()?;
                     let _ = st.engine.config.save(&st.config_path);
-                    let path_w = to_wide(&st.config_path.to_string_lossy());
-                    let open_w = to_wide("open");
-                    unsafe {
-                        ShellExecuteW(
-                            ptr::null_mut(),
-                            open_w.as_ptr(),
-                            path_w.as_ptr(),
-                            ptr::null(),
-                            ptr::null(),
-                            SW_SHOW,
-                        );
-                    }
-                }
+                    Some(st.config_path.to_string_lossy().into_owned())
+                })
             });
+            if let Some(path_str) = path_opt {
+                let path_w = to_wide(&path_str);
+                let open_w = to_wide("open");
+                unsafe {
+                    ShellExecuteW(
+                        ptr::null_mut(),
+                        open_w.as_ptr(),
+                        path_w.as_ptr(),
+                        ptr::null(),
+                        ptr::null(),
+                        SW_SHOW,
+                    );
+                }
+            }
         }
         CMD_APPLY_OEM_TUNING => {
             // Relaunch self elevated with --apply-oem-tuning so Windows UAC prompts cleanly
@@ -640,11 +661,13 @@ fn handle_command(cmd: usize) {
         }
         CMD_RESET_STATS => {
             STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.engine.blocked_moves = 0;
-                    st.engine.blocked_clicks = 0;
-                    st.engine.blocked_scrolls = 0;
-                    st.engine.last_block_reason = "None";
+                if let Ok(mut g) = cell.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.engine.blocked_moves = 0;
+                        st.engine.blocked_clicks = 0;
+                        st.engine.blocked_scrolls = 0;
+                        st.engine.last_block_reason = "None";
+                    }
                 }
             });
         }
@@ -656,160 +679,183 @@ fn handle_command(cmd: usize) {
 }
 
 fn handle_visualizer_key(vk: u32) {
+    let mut need_aap_zero = false;
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let cfg = &mut st.engine.config;
-            match vk {
-                0xDB => {
-                    // '[' shrink side zones
-                    cfg.zones.left_mm = (cfg.zones.left_mm - 2.0).max(0.0);
-                    cfg.zones.right_mm = (cfg.zones.right_mm - 2.0).max(0.0);
-                    cfg.preset = Preset::Custom;
-                }
-                0xDD => {
-                    // ']' widen side zones
-                    cfg.zones.left_mm = (cfg.zones.left_mm + 2.0).min(45.0);
-                    cfg.zones.right_mm = (cfg.zones.right_mm + 2.0).min(45.0);
-                    cfg.preset = Preset::Custom;
-                }
-                0xBD => {
-                    // '-' shrink top zone
-                    cfg.zones.top_mm = (cfg.zones.top_mm - 2.0).max(0.0);
-                    cfg.preset = Preset::Custom;
-                }
-                0xBB => {
-                    // '=' widen top zone
-                    cfg.zones.top_mm = (cfg.zones.top_mm + 2.0).min(30.0);
-                    cfg.preset = Preset::Custom;
-                }
-                0x31 => cfg.apply_preset(Preset::Balanced),
-                0x32 => cfg.apply_preset(Preset::Strict),
-                0x33 => cfg.apply_preset(Preset::Gaming),
-                0x50 | 0x20 => {
-                    // 'P' or Space
-                    cfg.enabled = !cfg.enabled;
-                }
-                0x54 => {
-                    // 'T' toggle typing lockout live
-                    cfg.typing.enabled = !cfg.typing.enabled;
-                    cfg.preset = Preset::Custom;
-                    if !cfg.typing.enabled && cfg.typing.manage_windows_aap {
-                        let _ = oem_tuning::set_windows_aap_sensitivity(0);
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                let cfg = &mut st.engine.config;
+                match vk {
+                    0xDB => {
+                        // '[' shrink side zones
+                        cfg.zones.left_mm = (cfg.zones.left_mm - 2.0).max(0.0);
+                        cfg.zones.right_mm = (cfg.zones.right_mm - 2.0).max(0.0);
+                        cfg.preset = Preset::Custom;
                     }
-                    let cloned = cfg.clone();
-                    st.engine.set_config(cloned);
-                    return;
-                }
-                0x53 => {
-                    // 'S' save to TOML
-                    if cfg.save(&st.config_path).is_ok() {
-                        st.config_mtime = std::fs::metadata(&st.config_path)
-                            .ok()
-                            .and_then(|m| m.modified().ok());
-                        st.engine.last_block_reason = "Saved palmguard.toml";
+                    0xDD => {
+                        // ']' widen side zones
+                        cfg.zones.left_mm = (cfg.zones.left_mm + 2.0).min(45.0);
+                        cfg.zones.right_mm = (cfg.zones.right_mm + 2.0).min(45.0);
+                        cfg.preset = Preset::Custom;
                     }
+                    0xBD => {
+                        // '-' shrink top zone
+                        cfg.zones.top_mm = (cfg.zones.top_mm - 2.0).max(0.0);
+                        cfg.preset = Preset::Custom;
+                    }
+                    0xBB => {
+                        // '=' widen top zone
+                        cfg.zones.top_mm = (cfg.zones.top_mm + 2.0).min(30.0);
+                        cfg.preset = Preset::Custom;
+                    }
+                    0x31 => cfg.apply_preset(Preset::Balanced),
+                    0x32 => cfg.apply_preset(Preset::Strict),
+                    0x33 => cfg.apply_preset(Preset::Gaming),
+                    0x50 | 0x20 => {
+                        // 'P' or Space
+                        cfg.enabled = !cfg.enabled;
+                    }
+                    0x54 => {
+                        // 'T' toggle typing lockout live
+                        cfg.typing.enabled = !cfg.typing.enabled;
+                        cfg.preset = Preset::Custom;
+                        need_aap_zero = !cfg.typing.enabled && cfg.typing.manage_windows_aap;
+                        let cloned = cfg.clone();
+                        st.engine.set_config(cloned);
+                    }
+                    0x53 => {
+                        // 'S' save to TOML
+                        if cfg.save(&st.config_path).is_ok() {
+                            st.config_mtime = std::fs::metadata(&st.config_path)
+                                .ok()
+                                .and_then(|m| m.modified().ok());
+                            st.engine.last_block_reason = "Saved palmguard.toml";
+                        }
+                    }
+                    0x52 => {
+                        // 'R' reset counters
+                        st.engine.blocked_moves = 0;
+                        st.engine.blocked_clicks = 0;
+                        st.engine.blocked_scrolls = 0;
+                        st.engine.last_block_reason = "Counters reset";
+                    }
+                    _ => {}
                 }
-                0x52 => {
-                    // 'R' reset counters
-                    st.engine.blocked_moves = 0;
-                    st.engine.blocked_clicks = 0;
-                    st.engine.blocked_scrolls = 0;
-                    st.engine.last_block_reason = "Counters reset";
-                }
-                _ => {}
             }
         }
     });
+    if need_aap_zero {
+        let _ = oem_tuning::set_windows_aap_sensitivity(0);
+    }
     sync_tray_status();
 }
 
 fn toggle_enabled() {
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            st.engine.config.enabled = !st.engine.config.enabled;
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                st.engine.config.enabled = !st.engine.config.enabled;
+            }
         }
     });
     sync_tray_status();
 }
 
 fn toggle_typing() {
+    let mut need_aap_zero = false;
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let mut new_cfg = st.engine.config.clone();
-            new_cfg.typing.enabled = !new_cfg.typing.enabled;
-            new_cfg.preset = Preset::Custom;
-            if new_cfg.typing.manage_windows_aap {
-                let _ = oem_tuning::set_windows_aap_sensitivity(0);
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                let mut new_cfg = st.engine.config.clone();
+                new_cfg.typing.enabled = !new_cfg.typing.enabled;
+                new_cfg.preset = Preset::Custom;
+                need_aap_zero = new_cfg.typing.manage_windows_aap;
+                if new_cfg.save(&st.config_path).is_ok() {
+                    st.config_mtime = std::fs::metadata(&st.config_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok());
+                }
+                st.engine.set_config(new_cfg);
             }
-            if new_cfg.save(&st.config_path).is_ok() {
-                st.config_mtime = std::fs::metadata(&st.config_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok());
-            }
-            st.engine.set_config(new_cfg);
         }
     });
+    if need_aap_zero {
+        let _ = oem_tuning::set_windows_aap_sensitivity(0);
+    }
     sync_tray_status();
 }
 
 fn set_preset(preset: Preset) {
+    let mut need_aap_zero = false;
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let mut new_cfg = st.engine.config.clone();
-            new_cfg.apply_preset(preset);
-            if new_cfg.typing.manage_windows_aap {
-                let _ = oem_tuning::set_windows_aap_sensitivity(0);
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                let mut new_cfg = st.engine.config.clone();
+                new_cfg.apply_preset(preset);
+                need_aap_zero = new_cfg.typing.manage_windows_aap;
+                if new_cfg.save(&st.config_path).is_ok() {
+                    st.config_mtime = std::fs::metadata(&st.config_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok());
+                }
+                st.engine.set_config(new_cfg);
             }
-            if new_cfg.save(&st.config_path).is_ok() {
-                st.config_mtime = std::fs::metadata(&st.config_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok());
-            }
-            st.engine.set_config(new_cfg);
         }
     });
+    if need_aap_zero {
+        let _ = oem_tuning::set_windows_aap_sensitivity(0);
+    }
     sync_tray_status();
 }
 
 fn set_visualizer_visible(visible: bool) {
-    STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
+    // Drop RefCell borrow BEFORE calling ShowWindow/SetForegroundWindow, which
+    // synchronously dispatch WM_SHOWWINDOW/WM_PAINT into viz_wnd_proc!
+    let hwnds = STATE.with(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut g| {
+            let st = g.as_mut()?;
             st.viz_visible = visible;
             if !st.viz_hwnd.is_null() {
-                unsafe {
-                    if visible {
-                        ShowWindow(st.viz_hwnd, SW_SHOW);
-                        SetForegroundWindow(st.viz_hwnd);
-                        SetTimer(st.main_hwnd, TIMER_VISUALIZER_REDRAW, 33, None);
-                    } else {
-                        ShowWindow(st.viz_hwnd, SW_HIDE);
-                        KillTimer(st.main_hwnd, TIMER_VISUALIZER_REDRAW);
-                    }
-                }
+                Some((st.main_hwnd, st.viz_hwnd))
+            } else {
+                None
+            }
+        })
+    });
+    if let Some((main_hwnd, viz_hwnd)) = hwnds {
+        unsafe {
+            if visible {
+                ShowWindow(viz_hwnd, SW_SHOW);
+                SetForegroundWindow(viz_hwnd);
+                SetTimer(main_hwnd, TIMER_VISUALIZER_REDRAW, 33, None);
+            } else {
+                ShowWindow(viz_hwnd, SW_HIDE);
+                KillTimer(main_hwnd, TIMER_VISUALIZER_REDRAW);
             }
         }
-    });
+    }
 }
 
 fn sync_tray_status() {
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let enabled = st.engine.config.enabled;
-            let preset = st.engine.config.preset;
-            let total = st.engine.blocked_moves
-                + st.engine.blocked_clicks
-                + st.engine.blocked_scrolls;
-            if let Some(tray) = st.tray.as_mut() {
-                if enabled {
-                    let tip = format!(
-                        "BLTP-PalmGuard: Active ({preset:?}, {total} blocked)"
-                    );
-                    tray.set_status(TrayStatus::Active, &tip);
-                } else {
-                    tray.set_status(
-                        TrayStatus::Paused,
-                        "BLTP-PalmGuard: Paused (Ctrl+Alt+Shift+P to resume)",
-                    );
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                let enabled = st.engine.config.enabled;
+                let preset = st.engine.config.preset;
+                let total = st.engine.blocked_moves
+                    + st.engine.blocked_clicks
+                    + st.engine.blocked_scrolls;
+                if let Some(tray) = st.tray.as_mut() {
+                    if enabled {
+                        let tip = format!(
+                            "BLTP-PalmGuard: Active ({preset:?}, {total} blocked)"
+                        );
+                        tray.set_status(TrayStatus::Active, &tip);
+                    } else {
+                        tray.set_status(
+                            TrayStatus::Paused,
+                            "BLTP-PalmGuard: Paused (Ctrl+Alt+Shift+P to resume)",
+                        );
+                    }
                 }
             }
         }
@@ -817,31 +863,39 @@ fn sync_tray_status() {
 }
 
 fn poll_config_hot_reload() {
+    let mut need_aap_zero = false;
+    let mut reloaded = false;
     STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            let mtime = std::fs::metadata(&st.config_path)
-                .ok()
-                .and_then(|m| m.modified().ok());
-            if mtime.is_some() && mtime != st.config_mtime {
-                st.config_mtime = mtime;
-                if let Ok(text) = std::fs::read_to_string(&st.config_path) {
-                    if let Ok(new_cfg) = toml::from_str::<Config>(&text) {
-                        st.hid_cache.update_config(
-                            &new_cfg.device_filter,
-                            new_cfg.fallback_width_mm,
-                            new_cfg.fallback_height_mm,
-                        );
-                        if new_cfg.typing.manage_windows_aap {
-                            let _ = oem_tuning::set_windows_aap_sensitivity(0);
-                        }
-                        st.engine.set_config(new_cfg);
-                        if st.monitor_console {
-                            println!("Reloaded {}", st.config_path.display());
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                let mtime = std::fs::metadata(&st.config_path)
+                    .ok()
+                    .and_then(|m| m.modified().ok());
+                if mtime.is_some() && mtime != st.config_mtime {
+                    st.config_mtime = mtime;
+                    if let Ok(text) = std::fs::read_to_string(&st.config_path) {
+                        if let Ok(new_cfg) = toml::from_str::<Config>(&text) {
+                            st.hid_cache.update_config(
+                                &new_cfg.device_filter,
+                                new_cfg.fallback_width_mm,
+                                new_cfg.fallback_height_mm,
+                            );
+                            need_aap_zero = new_cfg.typing.manage_windows_aap;
+                            st.engine.set_config(new_cfg);
+                            reloaded = true;
+                            if st.monitor_console {
+                                println!("Reloaded {}", st.config_path.display());
+                            }
                         }
                     }
                 }
             }
         }
     });
-    sync_tray_status();
+    if need_aap_zero {
+        let _ = oem_tuning::set_windows_aap_sensitivity(0);
+    }
+    if reloaded {
+        sync_tray_status();
+    }
 }
